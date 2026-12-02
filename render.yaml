@@ -1,0 +1,103 @@
+# Render Blueprint -- one file, both services.
+#
+#   Render dashboard -> New + -> Blueprint -> pick this repo -> Apply.
+#
+# Render reads this file, creates the two services below, and asks for every
+# `sync: false` value while applying. Those are the secrets (DB password, JWT
+# secret, Gemini key, device key), so they are typed into Render's dashboard and
+# never committed to this repo.
+#
+# What gets created:
+#   smart-kitchen-api   Node/Express API      -> https://<name>.onrender.com
+#   smart-kitchen-web   React build (static) -> https://<name>.onrender.com
+#
+# Free-plan notes (see the Deploy section of README.md for the full list):
+#   - the API sleeps after ~15 min idle; the ESP32-CAM's 5 s poll keeps it awake
+#     while the device is powered on,
+#   - uploads/ is EPHEMERAL here: a photo's database row survives a redeploy but
+#     the JPEG does not. Add a Render Disk (paid) mounted at
+#     /opt/render/project/src/backend/uploads, or move photos to object storage.
+
+services:
+  - type: web
+    name: smart-kitchen-api
+    runtime: node
+    plan: free
+    # TiDB Cloud lives in ap-southeast-1, so keep the API next to it.
+    region: singapore
+    rootDir: backend
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DB_HOST
+        sync: false
+      - key: DB_PORT
+        value: "4000"
+      - key: DB_USER
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: DB_NAME
+        value: smart_food_inventory
+      - key: JWT_SECRET
+        sync: false
+      - key: JWT_EXPIRES_IN
+        value: 7d
+      # The static site's URL, e.g. https://smart-kitchen-web.onrender.com
+      - key: CORS_ORIGIN
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-flash-latest
+      - key: GEMINI_TIMEOUT_MS
+        value: "20000"
+      # Must match DEVICE_KEY in the sketch's secrets.h, or every upload is 401.
+      - key: DEVICE_API_KEY
+        sync: false
+      # Whose kitchen the camera photographs (the user id you log in with).
+      - key: DEVICE_USER_ID
+        sync: false
+      - key: DEVICE_UPLOAD_DIR
+        value: uploads/detections
+      - key: DEVICE_MAX_IMAGE_BYTES
+        value: "2097152"
+      - key: SPOONACULAR_API_KEY
+        sync: false
+      - key: WHATSAPP_PHONE_NUMBER_ID
+        sync: false
+      - key: WHATSAPP_ACCESS_TOKEN
+        sync: false
+      - key: WHATSAPP_TEMPLATE_NAME
+        sync: false
+      - key: WHATSAPP_TEMPLATE_LANG
+        value: en
+      # Kept on until a real Meta app is wired up: alerts are logged instead of
+      # sent, so the sweep/dispatch pipeline still runs end to end.
+      - key: WHATSAPP_DRY_RUN
+        value: "true"
+      - key: EXPIRY_SWEEP_ENABLED
+        value: "true"
+      - key: EXPIRY_SWEEP_TZ
+        value: Asia/Kolkata
+      - key: WHATSAPP_DISPATCH_TZ
+        value: Asia/Kolkata
+
+  - type: web
+    name: smart-kitchen-web
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    envVars:
+      # Built-time value: https://<api-host>/api  (Vite inlines it into the JS).
+      - key: VITE_API_BASE
+        sync: false
+    # React Router owns the URL, so every path must serve index.html.
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

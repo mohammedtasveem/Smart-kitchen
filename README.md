@@ -653,3 +653,43 @@ Recipes and Profile.
 
 See [docs/requirements.md](docs/requirements.md) for the phase-by-phase
 requirements and how each maps onto a PPT objective.
+
+## Deploy (Render)
+
+[`render.yaml`](render.yaml) is a Render Blueprint: one file that defines both
+services -- the Express API and the static React build -- and asks for every
+secret while applying, so nothing sensitive is committed.
+
+1. **Create the services.** Render dashboard &rarr; **New +** &rarr; **Blueprint**
+   &rarr; pick this repository &rarr; **Apply**. It creates
+   `smart-kitchen-api` (Node, free) and `smart-kitchen-web` (static). If a name
+   is already taken, rename it in the Blueprint before applying.
+2. **Fill the prompted values** (they are the same ones in `backend/.env`):
+   `DB_HOST`, `DB_USER`, `DB_PASSWORD`, `JWT_SECRET`, `GEMINI_API_KEY`,
+   `DEVICE_API_KEY`, `DEVICE_USER_ID`, `SPOONACULAR_API_KEY` and the
+   `WHATSAPP_*` ids. For `CORS_ORIGIN` enter the frontend URL from step 1
+   (`https://smart-kitchen-web.onrender.com`). `DB_NAME` and `DB_PORT` are
+   already in the Blueprint.
+3. **Point the frontend at the API.** Set the static site's `VITE_API_BASE` to
+   `https://smart-kitchen-api.onrender.com/api`, then redeploy the static site --
+   Vite inlines that value at build time, so changing it later needs a rebuild.
+4. **Re-point the camera.** In `esp32-cam/smart_kitchen_cam/smart_kitchen_cam.ino`
+   set `UPLOAD_URL` to `https://<api-host>/api/device/upload`, `POLL_URL` to
+   `https://<api-host>/api/device/capture-request`, and raise
+   `POLL_INTERVAL_MS` to `10000` (every poll now pays a TLS handshake).
+   `DEVICE_KEY` in `secrets.h` must equal the API's `DEVICE_API_KEY`, then
+   re-flash.
+5. **Check it.** `GET /api/health` answers 200; `POST /api/device/capture`
+   without a login answers 401; a **Capture now** click lands a photo in the
+   review queue within a few seconds.
+
+**Free-plan limits worth knowing:**
+
+- The API sleeps after ~15 minutes idle and takes up to ~30 s to wake. The
+  camera's 5-second poll keeps it awake whenever the device is powered on.
+- `uploads/` is **ephemeral** on the free plan: a photo's database row survives
+  a redeploy, its JPEG does not. Add a Render Disk (paid) mounted at
+  `/opt/render/project/src/backend/uploads`, or move photos to object storage.
+- The daily sweep and WhatsApp dispatch run inside the API process, so a
+  sleeping service skips that day's run; opening the app (or the camera) wakes
+  it, and `EXPIRY_SWEEP_ON_BOOT=true` re-runs an idempotent sweep.
