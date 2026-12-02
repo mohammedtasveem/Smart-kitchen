@@ -614,19 +614,36 @@ collision, so `affectedRows` is exactly the number of alerts actually created.
 - [x] **Phase 7** -- Expiry classification + daily sweep + alert history
 - [x] **Phase 8** -- WhatsApp alerts (Meta Cloud API) — grouped daily message, retry, dry-run mode
 - [x] **Phase 9** -- Recipe recommendation (expiry-priority matching)
-- [x] **Phase 10** -- Image capture + backend AI/OCR detection (ESP32-CAM or browser webcam)
+- [x] **Phase 10** -- Hardware image capture (ESP32-CAM) + backend AI detection with human review
 - [x] **Phase 11** -- Security hardening (rate limiting + httpOnly cookie JWT)
 
-**Phase 10 completed:** Photo upload (shared-key `x-device-key` gate for the
-ESP32-CAM, login session for the browser's own webcam -- the shared key is
-deliberately never handed to JavaScript), Gemini free-tier recognition with
-graceful no-key fallback, a `device_detections` queue, and a human **review
-step** on the Inventory page -- a photo never becomes an inventory row until
-someone approves it through the same `validateFoodItem` rules a typed entry
-goes through. Both entrances converge on one `fileCapture`, so a photo cannot
-be told apart afterwards by where it came from. Sketch + wiring guide live in
-[esp32-cam/README.md](esp32-cam/README.md); without hardware, use the
-**Scan with camera** button on Inventory.
+**Phase 10 completed:** Two photo sources feed one review queue. The
+**ESP32-CAM** shoots on demand only -- the browser *queues* a capture and the
+device collects it on its next poll, because a camera behind a home router
+cannot be called from the internet. Its upload and poll carry the shared key
+`x-device-key`, which is deliberately never handed to JavaScript. In the same
+card a signed-in user can shoot with the device in hand instead (live camera
+via `getUserMedia`, so that path needs https or localhost); that upload is
+authenticated by the normal login. Both converge on the same `fileCapture`,
+Gemini free-tier recognition with graceful no-key fallback, a
+`device_detections` queue, and a human **review step** on the Inventory page --
+a photo never becomes an inventory row until someone approves it through the
+same `validateFoodItem` rules a typed entry goes through. The review queue
+re-checks every 20 s (2 s while a capture is in flight), so a photo appears
+without a page reload. Sketch + wiring guide live in
+[esp32-cam/README.md](esp32-cam/README.md).
+
+Camera endpoints:
+
+| Method | Endpoint | Auth | Purpose |
+|---|---|---|---|
+| `POST` | `/api/device/upload` | `x-device-key` | The ESP32-CAM's raw JPEG upload |
+| `GET` | `/api/device/capture-request` | `x-device-key` | The device's "does anyone want a photo?" poll (answers `capture: true` once per request) |
+| `POST` | `/api/device/capture` | Login | Queue a capture request; the device fulfils it on its next poll |
+| `POST` | `/api/device/photo` | Login | A photo taken with the phone or laptop camera |
+| `GET` | `/api/device/detections` | Login | This user's photos waiting for review |
+| `POST` | `/api/device/detections/:id/confirm` | Login | Approve the detection into the inventory |
+| `POST` | `/api/device/detections/:id/discard` | Login | Drop the photo, keep the audit row |
 
 **Phase 11 completed:** Rate limiting on auth endpoints (`express-rate-limit`),
 and JWT moved from `localStorage` to httpOnly cookie for XSS protection.

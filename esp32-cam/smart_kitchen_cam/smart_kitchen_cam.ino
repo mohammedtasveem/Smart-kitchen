@@ -2,16 +2,25 @@
  * Smart Kitchen — ESP32-CAM capture & upload
  * ===========================================
  *
- * Phase 10 of the Smart Food Inventory project. The camera wakes, photographs
- * whatever is in front of it, POSTs the JPEG to the backend, and goes back to
- * sleep. The server runs AI recognition and files the photo for human review
- * in the web app — the device itself is deliberately dumb: it knows how to
- * take a picture and where to send it, nothing else.
+ * Phase 10 of the Smart Food Inventory project. The camera does NOT shoot on
+ * its own: it polls the backend asking "does anyone want a photo?", and only
+ * takes one after someone pressed "Capture now" in the web app. Then it POSTs
+ * the JPEG and goes back to waiting. The server runs AI recognition and files
+ * the photo for human review — the device itself is deliberately dumb: it
+ * knows how to ask, how to take a picture and where to send it, nothing else.
  *
  * Board: AI-Thinker ESP32-CAM (OV2640)
  * Arduino IDE board: "AI Thinker ESP32-CAM"
  *
- * Wiring for flashing (FT232RL USB-UART adapter):
+ * Wiring for flashing — we use the ESP32-CAM-MB programming shield, so there
+ * is no wiring at all: the module plugs into the shield's female headers, the
+ * shield's micro-USB goes to the PC (CH340 driver required), and the shield's
+ * OWN buttons handle flash mode:
+ *
+ *   hold IO0 -> tap RST once -> release IO0   (download mode)
+ *   upload from the IDE, then tap RST once    (run the sketch)
+ *
+ * Fallback without a shield (FT232RL USB-UART adapter):
  *
  *   FT232RL        ESP32-CAM
  *   ------------   ------------
@@ -31,8 +40,8 @@
  *
  * Wi-Fi credentials and the device key are NOT in this file: they live in
  * secrets.h, which is git-ignored so they can never reach GitHub. Copy
- * secrets.example.h to secrets.h once, fill it in, then upload this sketch and
- * remove the GPIO0->GND jumper before pressing the camera board's reset.
+ * secrets.example.h to secrets.h once, fill it in, then upload this sketch
+ * (with the MB shield: IO0+RST to enter flash mode, RST once afterwards to run).
  *
  * Serial monitor: 115200 baud.
  */
@@ -49,19 +58,30 @@
 // and fill that in. Only the backend URL and the interval live here.
 
 // Backend URL — the /api/device/upload endpoint, NOT the web page.
-// Local dev:    "http://192.168.x.x:5000/api/device/upload"  (your PC's LAN IP;
-//               "localhost" would mean the camera itself, which has no server)
-// Deployed:     "https://your-backend-host/api/device/upload"
+// Current: the backend running on the kitchen PC (same Wi-Fi as the camera).
+// This IP is the PC's LAN address — it changes when the router hands out a new
+// one, so check `ipconfig` (IPv4 Address) and keep this line in sync.
+// "localhost" here would mean the camera itself, which has no server.
 //
-// https:// is handled automatically: the sketch switches to WiFiClientSecure
-// when the URL starts with "https", so a Render deployment works with no code
-// change -- just paste the URL.
-const char* UPLOAD_URL = "http://192.168.1.100:5000/api/device/upload";
+// Deployed: "https://<your-backend-host>/api/device/upload" — https is handled
+// automatically (the sketch switches to WiFiClientSecure), but that backend
+// must also have DEVICE_API_KEY and DEVICE_USER_ID set in its environment.
+const char* UPLOAD_URL = "http://10.163.222.198:5000/api/device/upload";
 
-// Milliseconds between captures. 60000 = one photo a minute. The daily sweep
-// only cares about expiry dates, so a photo every few minutes is plenty and
-// keeps us well clear of any rate limit.
-const unsigned long CAPTURE_INTERVAL_MS = 60000;
+// The "want a photo?" endpoint on the same backend. Its host and port must stay
+// in sync with UPLOAD_URL -- when the PC gets a new IP, both lines change.
+const char* POLL_URL = "http://10.163.222.198:5000/api/device/capture-request";
+
+// How often the camera asks whether a photo has been requested (5 s). Nothing
+// is photographed on a timer any more: the website's "Capture now" button
+// queues a request and the next poll picks it up. Shorter = snappier capture
+// but more Wi-Fi chatter; 5 s suits a home kitchen. On an https backend each
+// poll pays a TLS handshake, so raise this to 10000 there.
+const unsigned long POLL_INTERVAL_MS = 5000;
+
+// Polls are short. The upload keeps its long 30 s timeout (see uploadFrame)
+// because a sleeping free-tier backend can take a while to wake.
+const unsigned long POLL_TIMEOUT_MS = 8000;
 // ============================================================================
 
 // AI-Thinker ESP32-CAM pin map — do not change, it is the module's wiring.
@@ -90,7 +110,7 @@ const unsigned long CAPTURE_INTERVAL_MS = 60000;
 #define FRAME_SIZE FRAMESIZE_VGA
 
 bool wifiReady = false;
-unsigned long lastCaptureAt = 0;
+unsigned long lastPollAt = 0;
 
 void blink(int times, int ms) {
   for (int i = 0; i < times; i++) {
@@ -127,7 +147,10 @@ void connectWifi() {
 }
 
 bool startCamera() {
-  camera_config_t config;
+  // Zero-init on purpose: esp32 core 3.x added fields to camera_config_t
+  // (jpeg_buffer_size, sccb_i2c_port, ...). Uninitialised stack memory makes
+  // esp_camera_init() fail with "Camera config failed with error 0xffffffff".
+  camera_config_t config = {};
   config.ledc_channel = LEDC_CHANNEL_0;
   config.ledc_timer = LEDC_TIMER_0;
   config.pin_d0 = Y2_GPIO_NUM;
@@ -153,10 +176,20 @@ bool startCamera() {
   // quality, biggest file, most likely OOM on this board.
   config.jpeg_quality = 12;
   config.grab_mode = CAMERA_GRAB_WHEN_EMPTY;
+  // 0 = let the driver size its own JPEG buffer (default). Never leave this
+  // uninitialised on core 3.x — a garbage size fails the config check.
+  config.jpeg_buffer_size = 0;
+  // Frame buffers live in PSRAM when the module has it; a clone without PSRAM
+  // must fall back to internal DRAM with a single buffer, otherwise the DMA
+  // buffer allocation fails the same way.
+  bool hasPsram = psramFound();
+  config.fb_location = hasPsram ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
+  config.fb_count = hasPsram ? 2 : 1;
 
   esp_err_t err = esp_camera_init(&config);
   if (err != ESP_OK) {
     Serial.printf("[cam] camera init failed: 0x%x\n", err);
+    Serial.printf("[cam] psram=%s\n", hasPsram ? "yes" : "no");
     return false;
   }
 
@@ -260,6 +293,62 @@ int uploadFrame(const uint8_t* data, size_t len) {
   return code;
 }
 
+/**
+ * Ask the backend whether the website has requested a photo.
+ *
+ * The endpoint answers `{"ok":true,"capture":true,...}` exactly once per
+ * request -- the server "claims" it, so a second poll gets `false` and one
+ * click can never become two photos. The body is read as a plain string on
+ * purpose: a JSON parser would add ~10 KB of flash and a dependency for the
+ * sake of one boolean.
+ *
+ * Returns true when this camera should take and upload a photo now.
+ */
+bool captureRequested() {
+  WiFiClient plainClient;
+  WiFiClientSecure secureClient;
+  WiFiClient* client = &plainClient;
+
+  if (String(POLL_URL).startsWith("https://")) {
+    secureClient.setInsecure();
+    client = &secureClient;
+  }
+
+  HTTPClient http;
+
+  if (!http.begin(*client, POLL_URL)) {
+    Serial.println("[cam] poll: http.begin failed (bad POLL_URL?)");
+    return false;
+  }
+
+  http.addHeader("x-device-key", DEVICE_KEY);
+  http.setTimeout(POLL_TIMEOUT_MS);
+
+  int code = http.GET();
+  bool wanted = false;
+
+  if (code == 200) {
+    String body = http.getString();
+    wanted = body.indexOf("\"capture\":true") >= 0;
+    if (wanted) Serial.printf("[cam] poll -> 200  %s\n", body.c_str());
+  } else if (code > 0) {
+    // 401 = DEVICE_KEY/DEVICE_API_KEY mismatch, 503 = the key is unset on the
+    // server. Both are worth one line each poll -- they never fix themselves.
+    Serial.printf("[cam] poll -> %d\n", code);
+  } else {
+    // Connection refused / timeout: backend off, wrong IP, or Wi-Fi flapping.
+    // Throttled to ~once a minute so an offline server does not scroll the
+    // log forever -- the loop retries in a few seconds anyway.
+    static unsigned int failures = 0;
+    if (++failures % 12 == 1) {
+      Serial.printf("[cam] poll failed: %s\n", http.errorToString(code).c_str());
+    }
+  }
+
+  http.end();
+  return wanted;
+}
+
 void setup() {
   Serial.begin(115200);
   delay(300);  // let the USB-UART finish enumerating before the first line
@@ -277,17 +366,22 @@ void setup() {
   }
 
   connectWifi();
-  lastCaptureAt = millis() - CAPTURE_INTERVAL_MS;  // first capture immediately
+  // No photo on boot: the camera waits to be asked. Starting the clock at
+  // "now" means the first poll happens one interval later, not instantly on a
+  // router that is still handing out leases.
+  lastPollAt = millis();
 }
 
 void loop() {
   unsigned long now = millis();
 
-  if (now - lastCaptureAt < CAPTURE_INTERVAL_MS) {
-    delay(500);
+  // Idle between polls. Nothing is photographed here any more -- the trigger is
+  // the website's "Capture now" button, which the poll below collects.
+  if (now - lastPollAt < POLL_INTERVAL_MS) {
+    delay(200);
     return;
   }
-  lastCaptureAt = now;
+  lastPollAt = now;
 
   // Reconnect if the router bounced — a dropped Wi-Fi must not stop the queue.
   if (WiFi.status() != WL_CONNECTED) {
@@ -296,6 +390,10 @@ void loop() {
     if (!wifiReady) return;
   }
 
+  // Ask first. "No" is the normal answer (most polls), so it stays silent.
+  if (!captureRequested()) return;
+
+  Serial.println("[cam] capture requested by website");
   Serial.println("[cam] capturing…");
   camera_fb_t* fb = capture();
   if (fb == NULL) {

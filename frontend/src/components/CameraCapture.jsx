@@ -1,22 +1,30 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { captureFromCamera } from '../api/detections.js';
+import { uploadPhoto } from '../api/detections.js';
 import { useToast } from '../context/ToastContext.jsx';
 import { Spinner } from './Feedback.jsx';
 import Icon from './Icon.jsx';
 import Modal from './Modal.jsx';
 
 /**
- * "Scan with camera" -- the webcam half of Phase 10, for the days the
- * ESP32-CAM is not on the desk.
+ * Live camera capture -- the phone/webcam half of Phase 10, alongside the
+ * ESP32-CAM.
  *
- * It changes nothing about the pipeline: the frame becomes a JPEG, POSTs to
- * `/api/device/capture`, and lands in the same review queue the device feeds.
- * What differs is the credential. The device carries DEVICE_API_KEY; this
- * carries the login session, because a key shipped inside JavaScript is a key
- * anybody with devtools can read. Both routes converge on the same
- * `fileCapture`, so a photo cannot be told apart afterwards by where it
- * came from.
+ * A file picker was not enough: "use my phone camera" must open the camera
+ * itself, not a gallery. So this asks getUserMedia for the rear lens and
+ * streams it into a <video>; the shutter button grabs that frame, encodes it
+ * as JPEG and POSTs it to `/api/device/photo`.
+ *
+ * It changes nothing about the pipeline: the frame lands in the same review
+ * queue the device feeds, through the same `fileCapture`. What differs is the
+ * credential. The device carries DEVICE_API_KEY; this carries the login
+ * session, because a key shipped inside JavaScript is a key anybody with
+ * devtools can read.
+ *
+ * One environment rule the UI has to be honest about: getUserMedia exists only
+ * on a secure origin (https or localhost). A phone opening the LAN http URL
+ * has no navigator.mediaDevices at all, which is why that case gets its own
+ * sentence instead of a black rectangle.
  *
  * Two things this component is careful about:
  *
@@ -31,6 +39,31 @@ import Modal from './Modal.jsx';
 
 /** Mid quality: a photo of a packet does not need more than this to be read. */
 const JPEG_QUALITY = 0.85;
+/** Longest side kept when a photo comes from the gallery instead of the live stream. */
+const MAX_SIDE = 1280;
+
+/**
+ * Shrink a picked photo before uploading it.
+ *
+ * Phone photos are 3-5 MB and the backend rejects anything over 2 MB, so a raw
+ * file would fail on a good phone while a cheap one passed. 1280 px still shows
+ * a printed expiry date clearly, and re-encoding as JPEG drops the EXIF/GPS the
+ * camera wrote into it.
+ */
+async function preparePhoto(file) {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close?.();
+
+  const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', JPEG_QUALITY));
+  if (!blob) throw new Error('Could not read that photo — please try again');
+  return blob;
+}
 
 function cameraErrorMessage(err) {
   switch (err?.name) {
@@ -43,17 +76,19 @@ function cameraErrorMessage(err) {
     case 'NotReadableError':
       return 'The camera is already being used by another app.';
     case 'UnsupportedError':
-      return 'This page cannot open a camera — it needs https or localhost.';
+      return 'A live camera needs https (or localhost) — this page was opened over plain http. Open the hosted https site, or pick a photo instead.';
     default:
       return `Could not open the camera${err?.message ? ` (${err.message})` : ''}.`;
   }
 }
 
-export default function CameraCapture({ onUploaded }) {
+export default function CameraCapture({ onUploaded, className = 'btn btn-secondary' }) {
   const toast = useToast();
 
   const videoRef = useRef(null);
   const streamRef = useRef(null);
+  /** The hidden picker behind "Choose a photo" -- the fallback for http origins. */
+  const galleryRef = useRef(null);
 
   const [open, setOpen] = useState(false);
   // Bumped by "Try again" so a retry re-runs the effect that opens the camera.
@@ -137,13 +172,36 @@ export default function CameraCapture({ onUploaded }) {
     setSending(true);
     setError('');
     try {
-      await captureFromCamera(blob);
-      toast.success('Photo sent for review');
+      const res = await uploadPhoto(blob);
+      toast.success('Photo added — check the fields before saving');
       closeDialog();
-      onUploaded?.();
+      // The answer carries the new detection, so the review form can open on
+      // the spot: same place an ESP32-CAM photo is confirmed.
+      onUploaded?.(res?.detection ?? null);
     } catch (err) {
       setError(err.message);
     } finally {
+      setSending(false);
+    }
+  }
+
+  /**
+   * Fallback for the one case the live stream cannot serve: a browser on a
+   * non-secure origin (a phone opening the PC's LAN http URL) has no
+   * getUserMedia. Picking a photo from the gallery keeps the feature usable
+   * there instead of dead-ending on an error message.
+   */
+  async function handleGalleryFile(event) {
+    const file = event.target.files?.[0];
+    event.target.value = ''; // so choosing the same photo again still fires
+    if (!file) return;
+
+    setSending(true);
+    setError('');
+    try {
+      await send(await preparePhoto(file));
+    } catch (err) {
+      setError(err.message);
       setSending(false);
     }
   }
@@ -175,13 +233,13 @@ export default function CameraCapture({ onUploaded }) {
 
   return (
     <>
-      <button type="button" className="btn btn-secondary" onClick={openDialog}>
+      <button type="button" className={className} onClick={openDialog}>
         <Icon name="camera" size={17} />
-        Scan with camera
+        Use phone camera
       </button>
 
       {open && (
-        <Modal title="Scan an item" onClose={closeDialog}>
+        <Modal title="Take a photo" onClose={closeDialog}>
           <div className="stack">
             {/* Hidden rather than unmounted on error, so the element the
                 effect assigns a stream to is always there when a retry
@@ -226,8 +284,8 @@ export default function CameraCapture({ onUploaded }) {
             )}
 
             <p className="muted">
-              Hold the packet so the expiry date is readable, then capture. Nothing is added to
-              your inventory until you approve it on the next screen.
+              Hold the packet so the expiry date is readable, then press Capture. Nothing is
+              added to your inventory until you approve it on the next screen.
             </p>
 
             <div className="form-actions">
@@ -250,6 +308,22 @@ export default function CameraCapture({ onUploaded }) {
                   {sending ? <Spinner label="Sending" /> : 'Capture'}
                 </button>
               )}
+
+              <input
+                ref={galleryRef}
+                type="file"
+                accept="image/*"
+                onChange={handleGalleryFile}
+                style={{ display: 'none' }}
+              />
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => galleryRef.current?.click()}
+                disabled={sending}
+              >
+                Choose a photo
+              </button>
 
               <button
                 type="button"

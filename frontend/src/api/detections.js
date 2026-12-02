@@ -9,26 +9,34 @@ import { api } from './client.js';
  * away.
  */
 
-/**
- * Send a photo taken by the browser's webcam through the same pipeline the
- * ESP32-CAM uses.
- *
- * Raw bytes, not FormData: the server parses `image/jpeg` with express.raw,
- * and multipart would need a body parser the device route deliberately does
- * not have. The Blob already carries that type, so it travels as-is.
- *
- * Note what is NOT sent -- no device key. This call is authorised by the
- * login session, which is exactly why the shared key never has to reach
- * JavaScript.
- */
-export function captureFromCamera(blob) {
-  return api.postBinary('/device/capture', blob, blob.type || 'image/jpeg');
-}
-
 /** This user's pending photos, newest first. */
 export function listDetections() {
   return api.get('/device/detections');
 }
+
+/**
+ * Ask the camera to take a photo now.
+ *
+ * Only queues the request on the backend -- the ESP32-CAM collects it on its
+ * next poll (a few seconds). The response says `duplicate: true` when an
+ * earlier request is still live, so a double-click is not two photos.
+ */
+export function requestCapture() {
+  return api.post('/device/capture');
+}
+
+/**
+ * Send a photo taken with this device's own camera (phone or laptop).
+ *
+ * The JPEG arrives at the same review queue the ESP32-CAM feeds -- the backend
+ * runs the same recognition and the same confirm rules -- so the user gets one
+ * list of photos no matter who took them. `blob` is already downscaled by the
+ * caller: a modern phone shoots 3-5 MB, far more than the review screen needs.
+ */
+export function uploadPhoto(blob) {
+  return api.postBinary('/device/photo', blob, 'image/jpeg');
+}
+
 
 /**
  * Turn a reviewed detection into a real food item.

@@ -5,7 +5,9 @@ import { deviceAuth } from '../middleware/deviceAuth.js';
 import { requireAuth } from '../middleware/auth.js';
 import {
   uploadCapture,
-  captureFromBrowser,
+  uploadPhotoCapture,
+  pollCaptureRequest,
+  requestCapture,
   listDetections,
   confirmDetection,
   discardDetection,
@@ -35,27 +37,36 @@ router.post(
   uploadCapture
 );
 
+/**
+ * The sketch's "does anyone want a photo?" poll (on-demand capture).
+ *
+ * Cheap and frequent from the device's side (every few seconds), so it is
+ * deliberately DB-free and skipped in the request log -- see app.js.
+ */
+router.get('/capture-request', deviceAuth, pollCaptureRequest);
+
 // -- User side (normal login) ------------------------------------------------
 
 // Everything below needs a session. The device key can upload a photo; it
 // must never be able to read one back or confirm it into the inventory.
 router.use(requireAuth);
 
+// The browser never streams a photo itself: the only camera in this system is
+// the ESP32-CAM, and the shared device key never reaches JavaScript. "Capture"
+// here only *queues* a request that the device collects on its next poll.
+router.post('/capture', requestCapture);
+
 /**
- * The browser's own webcam, for when the ESP32-CAM is not on the desk.
+ * A photo taken with the user's own phone/laptop camera.
  *
- * Deliberately *not* protected by deviceAuth: JavaScript cannot hold a secret
- * (it ships to whoever opens devtools), so this route trusts the session that
- * requireAuth has already verified and files the photo under that user.
- *
- * `express.raw` again, and for the same reason as /upload -- the browser sends
- * the canvas output as a flat `image/jpeg` body rather than multipart, so one
- * parser serves both entrances.
+ * Raw JPEG, same as the device upload, parsed here rather than globally for
+ * the same reason. The size cap matches the device route so the controller's
+ * "too large" message is the one a phone user sees, not body-parser's 413.
  */
 router.post(
-  '/capture',
+  '/photo',
   express.raw({ type: ['image/jpeg', 'image/jpg', 'application/octet-stream'], limit: '5mb' }),
-  captureFromBrowser
+  uploadPhotoCapture
 );
 
 router.get('/detections', listDetections);

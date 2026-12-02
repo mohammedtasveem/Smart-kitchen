@@ -38,7 +38,8 @@ esp32-cam/.pio/
 esp32-cam/build/
 
 # Local ESP32-CAM credentials -- Wi-Fi password + shared device key.
-# The committed, placeholder-only template is esp32-cam/secrets.example.h.
+# The committed, placeholder-only template is
+# esp32-cam/smart_kitchen_cam/secrets.example.h.
 # (No leading path: covers secrets.h at any level, never secrets.example.h.)
 secrets.h
 
@@ -49,3 +50,6 @@ coverage/
 
 # Chat attachments (Freebuff screenshots, not part of the repo)
 .cloud-attachments/
+
+# Arduino IDE 2.x workspace state (generated, never part of the sketch)
+.theia/

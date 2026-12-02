@@ -9,7 +9,6 @@ import {
   updateFoodItem,
 } from '../api/foodItems.js';
 import { EmptyState, ItemGridSkeleton, Spinner } from '../components/Feedback.jsx';
-import CameraCapture from '../components/CameraCapture.jsx';
 import CameraReview from '../components/CameraReview.jsx';
 import FoodItemCard from '../components/FoodItemCard.jsx';
 import FoodItemForm from '../components/FoodItemForm.jsx';
@@ -44,9 +43,6 @@ export default function Inventory() {
   const [editing, setEditing] = useState(null);
   const [confirmDelete, setConfirmDelete] = useState(null);
   const [busyId, setBusyId] = useState(null);
-  // Bumped after a webcam photo is sent so the review queue re-fetches and
-  // its banner appears -- it renders nothing while empty.
-  const [scanKey, setScanKey] = useState(0);
 
   // Wait for a pause in typing instead of firing a request per keystroke.
   useEffect(() => {
@@ -147,12 +143,6 @@ export default function Inventory() {
           </p>
         </div>
         <div className="spread" style={{ gap: 8 }}>
-          <CameraCapture
-            onUploaded={() => {
-              setScanKey((n) => n + 1);
-              load(); // a confirmed photo becomes an item, so refresh counts too
-            }}
-          />
           <button
             type="button"
             className="btn btn-primary"
@@ -182,11 +172,11 @@ export default function Inventory() {
         </section>
       )}
 
-      {/* Phase 10: photos awaiting human confirmation, from either the
-          ESP32-CAM or this tab's webcam. Renders nothing when the queue is
-          empty, so a kitchen with no camera runs exactly as before. Reloads
-          the inventory because confirming a photo creates an item. */}
-      <CameraReview knownCategories={categories} onConfirmed={load} refreshKey={scanKey} />
+      {/* Phase 10: the camera card -- "Capture now" plus the photos waiting for
+          human confirmation. Always rendered: the button lives here, so hiding
+          it when the queue is empty would hide the only way to ask for a photo.
+          Reloads the inventory because confirming a photo creates an item. */}
+      <CameraReview knownCategories={categories} onConfirmed={load} />
 
       <section className="card">
         <div className="filters" style={{ marginBottom: 16 }}>

@@ -15,7 +15,16 @@ app.set('trust proxy', 1);
 app.use(cors({ origin: env.corsOrigin, credentials: true }));
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true }));
-app.use(morgan(env.isProduction ? 'combined' : 'dev'));
+
+// The camera polls for "take a photo" requests every few seconds, so logging
+// each one would bury every other line the API writes. Everything else keeps
+// its normal log line.
+const CAMERA_POLL_PATH = '/api/device/capture-request';
+app.use(
+  morgan(env.isProduction ? 'combined' : 'dev', {
+    skip: (req) => req.originalUrl.startsWith(CAMERA_POLL_PATH),
+  })
+);
 
 app.get('/', (req, res) => {
   res.json({

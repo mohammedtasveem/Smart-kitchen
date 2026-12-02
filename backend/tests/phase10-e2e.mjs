@@ -85,31 +85,6 @@ async function uploadJpeg(image, { key = DEVICE_KEY, userId } = {}) {
   return { status: res.status, body: json, raw: text };
 }
 
-/**
- * The browser's webcam: identical bytes, different credential.
- *
- * No device key is sent on purpose -- /capture is gated by the session alone,
- * which is the whole reason the shared key never has to reach JavaScript.
- */
-async function captureJpeg(image, token) {
-  const res = await fetch(`${BASE}/device/capture`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'image/jpeg',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    body: image,
-  });
-  const text = await res.text();
-  let json = null;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    /* raw */
-  }
-  return { status: res.status, body: json, raw: text };
-}
-
 async function signup(tag) {
   const email = `phase10-${tag}-${Date.now()}@test.local`;
   const res = await api('POST', '/auth/signup', {
@@ -378,79 +353,8 @@ section('6. Photo is served for the review screen');
   }
 }
 
-// -- 7. Webcam capture (the browser's own camera) ----------------------------
-section('7. Webcam capture without the ESP32-CAM');
-{
-  const anon = await captureJpeg(tinyJpeg(6), '');
-  check('capture without token -> 401', anon.status === 401, `got ${anon.status}`);
-
-  // The device key must NOT open this route. A key that worked here would be
-  // a key already sitting in the shipped JavaScript bundle.
-  const keyed = await fetch(`${BASE}/device/capture`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'image/jpeg', 'x-device-key': DEVICE_KEY },
-    body: tinyJpeg(6),
-  });
-  check('device key alone cannot use /capture', keyed.status === 401, `got ${keyed.status}`);
-
-  const notJpeg = await captureJpeg(Buffer.from('not a jpeg at all'), A.token);
-  check('webcam upload of non-JPEG bytes -> 400', notJpeg.status === 400, `got ${notJpeg.status}`);
-
-  const ok = await captureJpeg(tinyJpeg(7), A.token);
-  check('webcam capture with session -> 201', ok.status === 201, `got ${ok.status}: ${ok.raw}`);
-  const det = ok.body?.detection;
-  check('capture created a pending detection', det?.status === 'pending', `got ${det?.status}`);
-  check(
-    'capture stores the photo',
-    typeof det?.imageUrl === 'string' && det.imageUrl.includes('/uploads/detections/'),
-    `got ${det?.imageUrl}`
-  );
-
-  const aQueue = await api('GET', '/device/detections', { token: A.token });
-  check(
-    'capture lands in the sender\'s queue',
-    (aQueue.body?.detections ?? []).some((d) => d.id === det?.id),
-    JSON.stringify(aQueue.body?.detections?.map((d) => d.id))
-  );
-
-  const bQueue = await api('GET', '/device/detections', { token: B.token });
-  check(
-    "capture stays out of another user's queue",
-    !(bQueue.body?.detections ?? []).some((d) => d.id === det?.id),
-    JSON.stringify(bQueue.body?.detections?.map((d) => d.id))
-  );
-
-  // The point of the whole feature: a webcam photo must come out the far end
-  // as an ordinary inventory row, indistinguishable from a device photo.
-  const confirmed = await api('POST', `/device/detections/${det.id}/confirm`, {
-    token: A.token,
-    body: {
-      name: 'Webcam Scan',
-      category: 'Snacks',
-      quantity: 1,
-      unit: 'pcs',
-      expiryDate: '2030-06-01',
-    },
-  });
-  check(
-    'webcam capture confirms into inventory -> 201',
-    confirmed.status === 201,
-    `got ${confirmed.status}: ${confirmed.raw}`
-  );
-  check(
-    "confirmed item source is 'esp32cam'",
-    confirmed.body?.item?.source === 'esp32cam',
-    `got ${confirmed.body?.item?.source}`
-  );
-
-  // Leave the queue and the kitchen as they were found.
-  if (confirmed.body?.item?.id) {
-    await api('DELETE', `/food-items/${confirmed.body.item.id}`, { token: A.token });
-  }
-}
-
-// -- 8. Isolation summary ------------------------------------------------------
-section('8. Cross-user isolation');
+// -- 7. Isolation summary ------------------------------------------------------
+section('7. Cross-user isolation');
 {
   const aQueue = await api('GET', '/device/detections', { token: A.token });
   const bQueue = await api('GET', '/device/detections', { token: B.token });

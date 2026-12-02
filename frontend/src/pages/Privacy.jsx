@@ -16,7 +16,7 @@ const SECTIONS = [
       ['Account basics', 'Your name, email address and a hashed password. A password can never be read back — it is stored only as a bcrypt hash.'],
       ['WhatsApp number (optional)', 'A phone number entered only if you want expiry alerts delivered over WhatsApp. It is optional at sign-up and can be changed or removed from your Profile page at any time.'],
       ['Inventory data', 'The food items you add yourself: name, category, quantity and expiry date. This data is yours alone and is visible only to you.'],
-      ['Camera photos', 'When you scan a food packet, the photo you capture is sent to an AI model to read the label. Photos stay attached to your account, appear only in your private review queue, and can be discarded with one tap.'],
+      ['Camera photos', 'When your ESP32-CAM photographs a food packet, that photo is sent to an AI model to read the label. Photos stay attached to your account, appear only in your private review queue, and can be discarded with one tap.'],
       ['Session data', 'A login session (a random token) kept in your browser so you do not have to sign in on every page.'],
     ],
   },
@@ -28,7 +28,7 @@ const SECTIONS = [
     h: '4. How the information is used',
     list: [
       ['Expiry tracking', 'Dates you enter are processed to compute how soon an item expires.'],
-      ['AI food recognition', 'Photos you scan are analysed to suggest the product name, category and any expiry date printed on the pack. An AI response is a suggestion, not a fact — you confirm or correct it before anything is saved.'],
+      ['AI food recognition', 'Photos uploaded by your camera are analysed to suggest the product name, category and any expiry date printed on the pack. An AI response is a suggestion, not a fact — you confirm or correct it before anything is saved.'],
       ['Alerts', 'If you have added a WhatsApp number, expiry summaries for your own items are delivered to that number. You can opt out by removing the number.'],
       ['Recipes', 'Expiring items are matched against a recipe library to suggest dishes.'],
     ],

@@ -24,7 +24,7 @@ const SECTIONS = [
     h: '4. Acceptable use',
     list: [
       ['Your data', 'Add only your real household inventory. Do not use the service for spam, denial-of-service or scraping.'],
-      ['Device endpoints', 'The camera capture route is meant for your own webcam scan or your own ESP32-CAM device. Do not flood the AI endpoints with unrelated images through the device key.'],
+      ['Device endpoints', 'The camera upload route is meant for your own ESP32-CAM device. Do not flood the AI endpoints with unrelated images through the device key.'],
       ['No tampering', 'Do not probe, scan or attack the service infrastructure, and do not attempt to access another user\u2019s data.'],
     ],
   },

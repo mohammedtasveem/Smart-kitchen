@@ -8,6 +8,7 @@ import { ApiError } from '../utils/apiError.js';
 import { validateFoodItem, validateId } from '../utils/validate.js';
 import * as FoodItem from '../models/foodItem.model.js';
 import * as Detection from '../models/deviceDetection.model.js';
+import * as CaptureQueue from '../services/captureQueue.js';
 import { recognizeFood } from '../services/foodRecognition.js';
 
 /**
@@ -58,9 +59,8 @@ function isJpeg(buffer) {
 /**
  * Reject anything that is not a storable photo.
  *
- * Shared by both entrances on purpose: a browser canvas and an ESP32-CAM are
- * held to exactly the same bar, so neither becomes the way a bad body reaches
- * the disk or the model.
+ * The device upload is held to this bar, so a bad body can never reach the
+ * disk or the model.
  */
 function assertUsableImage(image) {
   if (!Buffer.isBuffer(image) || image.length === 0) {
@@ -79,9 +79,8 @@ function assertUsableImage(image) {
 /**
  * Save the photo and file it for review.
  *
- * Everything that differs between the camera and the browser is decided
- * *before* this runs -- inside, they are one code path, so a fix to one is a
- * fix to the other and neither can drift into its own storage convention.
+ * Whose kitchen the photo lands in is decided *before* this runs, so storage
+ * and the review queue keep exactly one convention.
  */
 async function fileCapture(userId, image) {
   // Recognition runs BEFORE the insert so one round trip produces a complete
@@ -110,7 +109,7 @@ async function fileCapture(userId, image) {
   return { detection, recognition };
 }
 
-/** Both entrances answer identically, so neither client needs two branches. */
+/** One response shape, so the sketch's serial log and the web app read alike. */
 function sendCapture(res, { detection, recognition }) {
   res.status(201).json({
     ok: true,
@@ -120,6 +119,34 @@ function sendCapture(res, { detection, recognition }) {
     detection: Detection.toPublicDetection(detection),
     recognition: { detected: recognition.detected, provider: recognition.provider },
   });
+}
+
+/**
+ * Which kitchen a device call belongs to.
+ *
+ * The sketch sends nothing and gets the configured default. A trusted device
+ * (the shared key already proved itself) MAY say explicitly via
+ * `x-device-user` -- which is also what lets the e2e suite upload photos under
+ * its throwaway users without editing .env mid-run. Not attacker-controlled in
+ * any meaningful sense: possession of DEVICE_API_KEY already grants upload
+ * rights, this only chooses which inbox it lands in.
+ *
+ * Shared by upload and by the capture poll so the two can never disagree about
+ * whose kitchen they are talking to.
+ */
+function resolveDeviceUserId(req) {
+  const explicitUser = Number(req.get('x-device-user'));
+  const userId = Number.isInteger(explicitUser) && explicitUser > 0
+    ? explicitUser
+    : env.device.userId;
+
+  if (!userId) {
+    throw new ApiError(
+      503,
+      'DEVICE_USER_ID is not set -- the camera has no kitchen to file photos under'
+    );
+  }
+  return userId;
 }
 
 /**
@@ -133,43 +160,38 @@ function sendCapture(res, { detection, recognition }) {
 export async function uploadCapture(req, res) {
   assertUsableImage(req.body);
 
-  // Whose kitchen: the sketch sends nothing and gets the configured default.
-  // A trusted device (the shared key already proved itself) MAY say explicitly
-  // via `x-device-user` -- which is also what lets the e2e suite upload photos
-  // under its throwaway users without editing .env mid-run. Not attacker-
-  // controlled in any meaningful sense: possession of DEVICE_API_KEY already
-  // grants upload rights, this only chooses which inbox it lands in.
-  const explicitUser = Number(req.get('x-device-user'));
-  const userId = Number.isInteger(explicitUser) && explicitUser > 0
-    ? explicitUser
-    : env.device.userId;
+  const userId = resolveDeviceUserId(req);
 
-  if (!userId) {
-    throw new ApiError(
-      503,
-      'DEVICE_USER_ID is not set -- the camera has no kitchen to file photos under'
-    );
-  }
+  const result = await fileCapture(userId, req.body);
 
-  sendCapture(res, await fileCapture(userId, req.body));
+  // The photo the website asked for has arrived, so the request is done: clear
+  // it here, or the next "Capture now" within two minutes would be answered
+  // "already taking a photo" for a photo that is already taken (and the camera,
+  // having nothing queued, would never shoot again until the request expired).
+  // A no-op when the photo came from somewhere other than a queue request.
+  CaptureQueue.completeCapture(userId);
+
+  sendCapture(res, result);
 }
 
 /**
- * POST /api/device/capture -- the same photograph, taken by a person.
+ * POST /api/device/photo
  *
- * For when the ESP32-CAM is not on the desk: the browser's own webcam posts
- * here instead. The split exists because the two cannot share a credential.
- * This route is gated by requireAuth and files the photo under `req.user.id`;
- * the device route is gated by DEVICE_API_KEY and files it under
- * DEVICE_USER_ID. Handing that shared key to JavaScript would publish it in
- * the shipped bundle for anyone to read, so the browser never sees it.
+ * A photo the user took with their own phone or laptop camera.
  *
- * Same validation, same bytes on disk, same review queue -- the only thing
- * that changes is where "whose kitchen" comes from, and here it comes from a
- * verified session rather than from .env.
+ * The ESP32-CAM is not always in front of the pack -- someone shopping, or a
+ * second person in the kitchen -- so the browser may send a JPEG instead. The
+ * bytes arrive already downscaled by the client, and they run the exact same
+ * path as a device photo (recognition, file on disk, pending detection), which
+ * is what keeps ONE review queue and one confirm rule for both sources.
+ *
+ * The difference is only who is allowed to call it: this one needs a normal
+ * login, and the photo always lands in the caller's own kitchen. No device key
+ * is involved, so a phone can never write into someone else's queue.
  */
-export async function captureFromBrowser(req, res) {
+export async function uploadPhotoCapture(req, res) {
   assertUsableImage(req.body);
+
   sendCapture(res, await fileCapture(req.user.id, req.body));
 }
 
@@ -244,3 +266,44 @@ export async function discardDetection(req, res) {
 
   res.json({ ok: true, discarded: id });
 }
+
+/**
+ * GET /api/device/capture-request  (device key)
+ *
+ * The sketch's polling question: "does anyone want a photo?".
+ *
+ * Answers `capture: true` exactly once per request from the website -- the
+ * claim is written here, so a camera that polls twice, or a second device
+ * holding the same key, cannot turn one click into two photos.
+ *
+ * Never cached: the whole point is that the answer changes within seconds.
+ */
+export function pollCaptureRequest(req, res) {
+  const userId = resolveDeviceUserId(req);
+  const claim = CaptureQueue.claimCapture(userId);
+
+  res.set('Cache-Control', 'no-store');
+  res.json({
+    ok: true,
+    capture: Boolean(claim),
+    requestId: claim ? claim.id : null,
+  });
+}
+
+/**
+ * POST /api/device/capture
+ *
+ * The website's "Capture now" button. Only queues the request -- the device
+ * fulfils it on its next poll, which is what lets the camera stay a plain
+ * outbound HTTP client behind a home router.
+ *
+ * 202 because nothing has happened yet; 200 for a duplicate, where an earlier
+ * request is still live and the honest answer is "it is already coming".
+ */
+export function requestCapture(req, res) {
+  const { request, duplicate } = CaptureQueue.requestCapture(req.user.id);
+
+  res.set('Cache-Control', 'no-store');
+  res.status(duplicate ? 200 : 202).json({ ok: true, duplicate, request });
+}
+

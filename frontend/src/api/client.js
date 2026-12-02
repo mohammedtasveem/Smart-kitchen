@@ -92,10 +92,9 @@ const AUTH_ENTRY_PATHS = ['/auth/login', '/auth/signup'];
 /**
  * One request shape for the whole app.
  *
- * `raw` swaps the JSON encoding for a body passed through untouched -- the
- * webcam's JPEG bytes, which must not be stringified. Auth, the error envelope
- * and the 401-to-logout path stay identical either way, so a binary endpoint
- * cannot quietly behave differently from every other call.
+ * `raw` swaps the JSON encoding for a body passed through untouched, for a
+ * binary endpoint that must not be stringified. Auth, the error envelope and
+ * the 401-to-logout path stay identical either way.
  */
 async function request(method, path, body, { raw = false, contentType = 'application/json' } = {}) {
   const token = getToken();
@@ -155,9 +154,9 @@ export function toQuery(params = {}) {
 export const api = {
   get: (path) => request('GET', path),
   post: (path, body) => request('POST', path, body),
+  /** A binary body (a photo) sent as-is, never JSON-stringified. */
+  postBinary: (path, blob, contentType = 'image/jpeg') =>
+    request('POST', path, blob, { raw: true, contentType }),
   patch: (path, body) => request('PATCH', path, body),
   del: (path) => request('DELETE', path),
-  /** POST a non-JSON body (binary upload) with the same auth and errors. */
-  postBinary: (path, body, contentType) =>
-    request('POST', path, body, { raw: true, contentType }),
 };
